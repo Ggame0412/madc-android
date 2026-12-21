@@ -1,6 +1,8 @@
 name: Linux x64 Tests
 
 on:
+  push:
+    branches: [master, develop, android-dual-mapping]
   workflow_dispatch:
 
 jobs:
