@@ -31,3 +31,21 @@ jobs:
           autoreconf -i
           ./configure
           make -j"$(nproc)"
+
+      - name: Prepare artifacts
+        if: always()
+        run: |
+          mkdir -p artifacts/madc artifacts/mir
+          # Копируем основной бинарник madc (и всё из bin/ или src/, если есть)
+          find . -maxdepth 3 -type f -executable ! -path "./.git/*" ! -path "./third_party/*" ! -name "configure" ! -name "*.sh" -exec cp --parents {} artifacts/madc/ \;
+          # Копируем собранные тесты и библиотеки MIR
+          cp -r third_party/mir/build-dual/* artifacts/mir/ 2>/dev/null || true
+          cp third_party/mir/*test* artifacts/mir/ 2>/dev/null || true
+
+      - name: Upload all build artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-x64-build-${{ github.run_number }}
+          path: artifacts/
+          retention-days: 7
