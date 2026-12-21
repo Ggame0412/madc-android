@@ -168,7 +168,7 @@ int main (int argc, char *argv[], char *env[]) {
     res = val.i;
   } else if (gen_p) {
     MIR_gen_init (context);
-    if (gen_debug_p) MIR_gen_set_debug_file (context, 0, stderr);
+    if (gen_debug_p) MIR_gen_set_debug_file (context, stderr);
     MIR_link (context, MIR_set_gen_interface, import_resolver);
     fun_addr = MIR_gen (context, main_func);
     res = fun_addr (argc, argv, env);
