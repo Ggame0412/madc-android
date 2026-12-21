@@ -378,7 +378,13 @@ clean-mir-tests: clean-mir-utility-tests clean-mir-interp-tests clean-mir-gen-te
 
 # ------------------ MIR utility tests ------------------------
 
-.PHONY: simplify-test scan-test io-test aarch64-mem-disp-test clean-mir-utility-tests
+.PHONY: simplify-test scan-test io-test aarch64-mem-disp-test clean-mir-utility-tests dual-mapping-test
+
+# Build MIR itself with dual mapping enabled; do not reuse normal object files,
+# which may have been compiled without MIR_DUAL_MAPPING.
+dual-mapping-test:
+	$(COMPILE_AND_LINK) -DMIR_DUAL_MAPPING $(SRC_DIR)/mir.c $(SRC_DIR)/mir-gen.c $(SRC_DIR)/mir-debug.c $(SRC_DIR)/mir-debug-gdb.c $(SRC_DIR)/mir-tests/dual-mapping.c $(LDLIBS) $(EXEO)$(BUILD_DIR)/dual-mapping-test$(EXE)
+	$(BUILD_DIR)/dual-mapping-test$(EXE)
 
 simplify-test: $(BUILD_DIR)/mir.$(OBJSUFF) $(SRC_DIR)/mir-tests/simplify.c
 	$(COMPILE_AND_LINK) $^ $(EXEO)$(BUILD_DIR)/simplify-test $(LDLIBS) && $(BUILD_DIR)/simplify-test$(EXE)
@@ -405,6 +411,7 @@ clean-mir-utility-tests:
 	$(RM) $(BUILD_DIR)/hello-test$(EXE)
 	$(RM) $(BUILD_DIR)/scan-test$(EXE) $(BUILD_DIR)/io-test$(EXE)
 	$(RM) $(BUILD_DIR)/aarch64-mem-disp-test$(EXE)
+	$(RM) $(BUILD_DIR)/dual-mapping-test$(EXE)
 
 # ------------------ MIR interp tests --------------------------
 

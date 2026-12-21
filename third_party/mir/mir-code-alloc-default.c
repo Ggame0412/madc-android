@@ -15,6 +15,18 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#if defined(MIR_DUAL_MAPPING) && (defined(__linux__) || defined(__ANDROID__))
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <linux/memfd.h>
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+#if !defined(SYS_memfd_create) && defined(__NR_memfd_create)
+#define SYS_memfd_create __NR_memfd_create
+#endif
+#endif
+
 static inline int get_native_mem_protect_flags (MIR_mem_protect_t prot) {
   return prot == PROT_WRITE_EXEC ?
 #if defined(__riscv)
@@ -71,6 +83,46 @@ static void *default_mem_map (size_t len, void *user_data CODE_ALLOC_UNUSED) {
   return mmap (NULL, len, PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 #endif
 }
+
+#if defined(MIR_DUAL_MAPPING) && (defined(__linux__) || defined(__ANDROID__)) \
+    && defined(SYS_memfd_create)
+#define MIR_HAS_DEFAULT_DUAL_MAPPING 1
+static int default_mem_map_dual (size_t len, void **rx_addr, void **rw_addr,
+                                 void *user_data CODE_ALLOC_UNUSED) {
+  int fd;
+  void *rw, *rx;
+
+  *rx_addr = *rw_addr = NULL;
+  fd = (int) syscall (SYS_memfd_create, "mir-jit", MFD_CLOEXEC);
+  if (fd < 0) return -1;
+  if (ftruncate (fd, (off_t) len) != 0) {
+    close (fd);
+    return -1;
+  }
+  rw = mmap (NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (rw == MAP_FAILED) {
+    close (fd);
+    return -1;
+  }
+  rx = mmap (NULL, len, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+  if (rx == MAP_FAILED) {
+    munmap (rw, len);
+    close (fd);
+    return -1;
+  }
+  close (fd);
+  *rx_addr = rx;
+  *rw_addr = rw;
+  return 0;
+}
+
+static int default_mem_unmap_dual (void *rx_addr, void *rw_addr, size_t len,
+                                   void *user_data CODE_ALLOC_UNUSED) {
+  int rx_res = munmap (rx_addr, len);
+  int rw_res = munmap (rw_addr, len);
+  return rx_res == 0 && rw_res == 0 ? 0 : -1;
+}
+#endif
 
 #else /* _WIN32 */
 #define WIN32_LEAN_AND_MEAN

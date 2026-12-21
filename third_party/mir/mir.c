@@ -5196,6 +5196,9 @@ static size_t mem_page_size () {
 
 struct code_holder {
   uint8_t *start, *free, *bound;
+  /* When dual mapping is enabled, start/free/bound describe the RX view and
+     write_start is the corresponding RW view.  Otherwise write_start == start. */
+  uint8_t *write_start;
 };
 
 typedef struct code_holder code_holder_t;
@@ -5206,6 +5209,7 @@ struct machine_code_ctx {
   VARR (code_holder_t) * code_holders;
   size_t page_size;
   uint8_t *code_reserve_start, *code_reserve_free, *code_reserve_bound;
+  uint8_t *code_reserve_write_start;
 };
 
 #define code_holders ctx->machine_code_ctx->code_holders
@@ -5213,6 +5217,7 @@ struct machine_code_ctx {
 #define code_reserve_start ctx->machine_code_ctx->code_reserve_start
 #define code_reserve_free ctx->machine_code_ctx->code_reserve_free
 #define code_reserve_bound ctx->machine_code_ctx->code_reserve_bound
+#define code_reserve_write_start ctx->machine_code_ctx->code_reserve_write_start
 
 /* Generated code, thunks, and wrappers reference each other with direct
    branches whose reach is limited on some targets (e.g. +-128MB on aarch64).
@@ -5246,8 +5251,71 @@ struct machine_code_ctx {
 #endif
 #endif
 
+/* Allocate an executable mapping and, when supported, its writable alias.
+   The RX address is always returned in rx_mem so existing MIR code pointers
+   retain their meaning. */
+static int map_code_memory (MIR_context_t ctx, size_t len, uint8_t **rx_mem,
+                            uint8_t **rw_mem) {
+  void *rx = NULL, *rw = NULL;
+#if defined(MIR_DUAL_MAPPING) && defined(MIR_HAS_DEFAULT_DUAL_MAPPING)
+  if (ctx->code_alloc == &default_code_alloc) {
+    if (default_mem_map_dual (len, &rx, &rw, NULL) != 0 || rx == NULL || rw == NULL)
+      return 0;
+    *rx_mem = (uint8_t *) rx;
+    *rw_mem = (uint8_t *) rw;
+    return 1;
+  }
+#endif
+  rx = MIR_mem_map (ctx->code_alloc, len);
+  if (rx == NULL || rx == (void *) -1) return 0;
+  *rx_mem = *rw_mem = (uint8_t *) rx;
+  return 1;
+}
+
+static void unmap_code_memory (MIR_context_t ctx, uint8_t *rx_mem, uint8_t *rw_mem,
+                               size_t len) {
+  if (rw_mem != rx_mem) {
+#if defined(MIR_DUAL_MAPPING) && defined(MIR_HAS_DEFAULT_DUAL_MAPPING)
+    if (ctx->code_alloc == &default_code_alloc) {
+      default_mem_unmap_dual (rx_mem, rw_mem, len, NULL);
+      return;
+    }
+#endif
+  }
+  MIR_mem_unmap (ctx->code_alloc, rx_mem, len);
+}
+
+static uint8_t *code_write_addr (MIR_context_t ctx, const uint8_t *rx_addr) {
+  size_t i;
+  for (i = 0; i < VARR_LENGTH (code_holder_t, code_holders); i++) {
+    code_holder_t *ch = VARR_ADDR (code_holder_t, code_holders) + i;
+    uintptr_t addr = (uintptr_t) rx_addr;
+    if (addr >= (uintptr_t) ch->start && addr < (uintptr_t) ch->bound)
+      return ch->write_start + (addr - (uintptr_t) ch->start);
+  }
+  return (uint8_t *) rx_addr;
+}
+
+static void set_code (MIR_context_t ctx, size_t prot_start, size_t prot_len, uint8_t *base,
+                      size_t nloc, const MIR_code_reloc_t *relocs, size_t reloc_size) {
+#ifdef MIR_DUAL_MAPPING
+  uint8_t *write_base = code_write_addr (ctx, base);
+  if (write_base != base) {
+    if (reloc_size == 0) {
+      for (size_t i = 0; i < nloc; i++)
+        memcpy (write_base + relocs[i].offset, &relocs[i].value, sizeof (void *));
+    } else {
+      for (size_t i = 0; i < nloc; i++)
+        memcpy (write_base + relocs[i].offset, relocs[i].value, reloc_size);
+    }
+    return;
+  }
+#endif
+  _MIR_set_code (ctx->code_alloc, prot_start, prot_len, base, nloc, relocs, reloc_size);
+}
+
 static code_holder_t *get_last_code_holder (MIR_context_t ctx, size_t size) {
-  uint8_t *mem;
+  uint8_t *mem, *write_mem;
   size_t len, npages;
   code_holder_t ch, *ch_ptr;
 
@@ -5261,14 +5329,15 @@ static code_holder_t *get_last_code_holder (MIR_context_t ctx, size_t size) {
   len = page_size * npages;
   if (code_reserve_start != NULL && (size_t) (code_reserve_bound - code_reserve_free) >= len) {
     mem = code_reserve_free;
+    write_mem = code_reserve_write_start + (mem - code_reserve_start);
     code_reserve_free += len;
   } else {
-    mem = (uint8_t *) MIR_mem_map (ctx->code_alloc, len);
-    if (mem == MAP_FAILED) return NULL;
+    if (!map_code_memory (ctx, len, &mem, &write_mem)) return NULL;
   }
   ch.start = mem;
   ch.free = mem;
   ch.bound = mem + len;
+  ch.write_start = write_mem;
   VARR_PUSH (code_holder_t, code_holders, ch);
   len = VARR_LENGTH (code_holder_t, code_holders);
   return VARR_ADDR (code_holder_t, code_holders) + len - 1;
@@ -5303,8 +5372,8 @@ static uint8_t *add_code (MIR_context_t ctx MIR_UNUSED, code_holder_t *ch_ptr, c
   MIR_code_reloc_t reloc;
   reloc.offset = 0;
   reloc.value = code;
-  _MIR_set_code (ctx->code_alloc, (size_t) ch_ptr->start, ch_ptr->bound - ch_ptr->start, mem, 1,
-                 &reloc, code_len);
+  set_code (ctx, (size_t) ch_ptr->start, ch_ptr->bound - ch_ptr->start, mem, 1, &reloc,
+            code_len);
   _MIR_flush_code_cache (mem, ch_ptr->free);
   return mem;
 }
@@ -5338,7 +5407,7 @@ void _MIR_change_code (MIR_context_t ctx, uint8_t *addr, const uint8_t *code,
   len = (size_t) addr + code_len - start;
   reloc.offset = 0;
   reloc.value = code;
-  _MIR_set_code (ctx->code_alloc, start, len, addr, 1, &reloc, code_len);
+  set_code (ctx, start, len, addr, 1, &reloc, code_len);
   _MIR_flush_code_cache (addr, addr + code_len);
 }
 
@@ -5351,7 +5420,7 @@ void _MIR_update_code_arr (MIR_context_t ctx, uint8_t *base, size_t nloc,
     if (max_offset < relocs[i].offset) max_offset = relocs[i].offset;
   start = (size_t) base / page_size * page_size;
   len = (size_t) base + max_offset + sizeof (void *) - start;
-  _MIR_set_code (ctx->code_alloc, start, len, base, nloc, relocs, 0);
+  set_code (ctx, start, len, base, nloc, relocs, 0);
   _MIR_flush_code_cache (base, base + max_offset + sizeof (void *));
 }
 
@@ -5381,11 +5450,13 @@ static void code_init (MIR_context_t ctx) {
   page_size = mem_page_size ();
   VARR_CREATE (code_holder_t, code_holders, ctx->alloc, 128);
   code_reserve_start = code_reserve_free = code_reserve_bound = NULL;
+  code_reserve_write_start = NULL;
   if (MIR_CODE_RESERVE_SIZE != 0) {
-    uint8_t *mem = (uint8_t *) MIR_mem_map (ctx->code_alloc, MIR_CODE_RESERVE_SIZE);
-    if (mem != MAP_FAILED) {
+    uint8_t *mem, *write_mem;
+    if (map_code_memory (ctx, MIR_CODE_RESERVE_SIZE, &mem, &write_mem)) {
       code_reserve_start = code_reserve_free = mem;
       code_reserve_bound = mem + MIR_CODE_RESERVE_SIZE;
+      code_reserve_write_start = write_mem;
     }
   }
 }
@@ -5396,10 +5467,11 @@ static void code_finish (MIR_context_t ctx) {
     if (code_reserve_start != NULL && ch.start >= code_reserve_start
         && ch.start < code_reserve_bound)
       continue; /* carved from the reservation, unmapped below as a whole */
-    MIR_mem_unmap (ctx->code_alloc, ch.start, ch.bound - ch.start);
+    unmap_code_memory (ctx, ch.start, ch.write_start, ch.bound - ch.start);
   }
   if (code_reserve_start != NULL)
-    MIR_mem_unmap (ctx->code_alloc, code_reserve_start, code_reserve_bound - code_reserve_start);
+    unmap_code_memory (ctx, code_reserve_start, code_reserve_write_start,
+                       code_reserve_bound - code_reserve_start);
   VARR_DESTROY (code_holder_t, code_holders);
   MIR_free (ctx->alloc, ctx->machine_code_ctx);
   ctx->machine_code_ctx = NULL;
