@@ -17,16 +17,17 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            make cmake autoconf automake libtool pkg-config python3 unzip wget
+            make cmake autoconf automake libtool pkg-config \
+            python3 unzip wget
 
-      - name: Setup Android NDK (Termux target)
+      - name: Setup Android NDK
         id: ndk
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r27c
           add-to-path: true
 
-      - name: Build static zstd and pcre2 for Termux (aarch64)
+      - name: Build static zstd and pcre2 for Termux ARM64
         shell: bash
         run: |
           set -euo pipefail
@@ -37,24 +38,27 @@ jobs:
           API=24
 
           export AR="${TOOLCHAIN}/bin/llvm-ar"
-          export CC="\( {TOOLCHAIN}/bin/ \){TARGET}-clang"
-          export CXX="\( {TOOLCHAIN}/bin/ \){TARGET}-clang++"
+          export CC="${TOOLCHAIN}/bin/${TARGET}-clang"
+          export CXX="${TOOLCHAIN}/bin/${TARGET}-clang++"
           export RANLIB="${TOOLCHAIN}/bin/llvm-ranlib"
           export STRIP="${TOOLCHAIN}/bin/llvm-strip"
-          export PATH="\( {TOOLCHAIN}/bin: \){PATH}"
+          export PATH="${TOOLCHAIN}/bin:${PATH}"
 
           echo "=== Compiler check ==="
-          echo "CC = $CC"
-          ls -l "$CC"
-          "$CC" --version
+          echo "CC=${CC}"
+          command -v wget
+          command -v cmake
+          ls -l "${CC}"
+          "${CC}" --version
 
-          DEPS_PREFIX="${PWD}/termux-deps"
+          DEPS_PREFIX="${GITHUB_WORKSPACE}/termux-deps"
           mkdir -p "${DEPS_PREFIX}" /tmp/deps-src
           cd /tmp/deps-src
 
           # ---------- zstd ----------
           wget -q -O zstd-1.5.6.tar.gz \
             https://github.com/facebook/zstd/releases/download/v1.5.6/zstd-1.5.6.tar.gz
+
           tar -xzf zstd-1.5.6.tar.gz
 
           cmake -S zstd-1.5.6/build/cmake -B zstd-build \
@@ -71,9 +75,10 @@ jobs:
           cmake --build zstd-build -j"$(nproc)"
           cmake --install zstd-build
 
-          # ---------- pcre2 ----------
+          # ---------- PCRE2 ----------
           wget -q -O pcre2-10.44.tar.gz \
             https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz
+
           tar -xzf pcre2-10.44.tar.gz
           cd pcre2-10.44
 
@@ -100,35 +105,41 @@ jobs:
           ls -la "${DEPS_PREFIX}/lib"
           ls -la "${DEPS_PREFIX}/include"
 
-      - name: Configure and build madc for Termux (aarch64)
+      - name: Configure and build madc with MIR dual mapping
         shell: bash
         run: |
           set -euo pipefail
-          export NDK="${{ steps.ndk.outputs.ndk-path }}"
-          export TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
-          export TARGET="aarch64-linux-android24"
-          export DEPS_PREFIX="$PWD/termux-deps"
 
-          export CC="\( TOOLCHAIN/bin/ \){TARGET}-clang"
-          export CXX="\( TOOLCHAIN/bin/ \){TARGET}-clang++"
-          export AR="$TOOLCHAIN/bin/llvm-ar"
-          export RANLIB="$TOOLCHAIN/bin/llvm-ranlib"
-          export STRIP="$TOOLCHAIN/bin/llvm-strip"
-          export LD="$TOOLCHAIN/bin/ld.lld"
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          TOOLCHAIN="${NDK}/toolchains/llvm/prebuilt/linux-x86_64"
+          TARGET="aarch64-linux-android24"
+          DEPS_PREFIX="${GITHUB_WORKSPACE}/termux-deps"
 
-          # zlib уже входит в sysroot Android NDK (-lz)
-          export CPPFLAGS="-I$DEPS_PREFIX/include -D__TERMUX__"
+          export AR="${TOOLCHAIN}/bin/llvm-ar"
+          export CC="${TOOLCHAIN}/bin/${TARGET}-clang"
+          export CXX="${TOOLCHAIN}/bin/${TARGET}-clang++"
+          export RANLIB="${TOOLCHAIN}/bin/llvm-ranlib"
+          export STRIP="${TOOLCHAIN}/bin/llvm-strip"
+          export LD="${TOOLCHAIN}/bin/ld.lld"
+          export PATH="${TOOLCHAIN}/bin:${PATH}"
+
+          export CPPFLAGS="-I${DEPS_PREFIX}/include -D__TERMUX__"
           export CFLAGS="-O3 -fPIC"
           export CXXFLAGS="-O3 -fPIC"
-          export LDFLAGS="-L$DEPS_PREFIX/lib -static-libstdc++ -lz"
+          export LDFLAGS="-L${DEPS_PREFIX}/lib -lz"
+
+          echo "=== Cross compiler check ==="
+          echo "CC=${CC}"
+          "${CC}" --version
 
           autoreconf -i
+
           ./configure \
             --host=aarch64-linux-android \
             --prefix=/data/data/com.termux/files/usr \
             --without-webkit
 
-          echo "Enabling MIR dual mapping for Termux AArch64..."
+          echo "Temporarily enabling MIR dual mapping..."
 
           python3 - <<'PY'
           from pathlib import Path
@@ -136,25 +147,26 @@ jobs:
           path = Path("src/Makefile")
           content = path.read_text()
 
-          # Заменяем правила сборки MIR (учитываем как host, так и cross сборку)
-          updated = content.replace(
-              "CPPFLAGS='-I.",
-              "CPPFLAGS='-I. -DMIR_DUAL_MAPPING"
+          old = (
+              "$(MAKE) -C $(MIRDIR) BUILD_DIR=$(MIRBUILD)/host "
+              "$(MIRBUILD)/host/libmir.a $(MIRBUILD)/host/c2m"
           )
-          if "MIR_DUAL_MAPPING" not in updated:
-              old = (
-                  "$(MAKE) -C \( (MIRDIR) BUILD_DIR= \)(MIRBUILD)/host "
-                  "$(MIRBUILD)/host/libmir.a $(MIRBUILD)/host/c2m"
-              )
-              new = (
-                  "$(MAKE) -C \( (MIRDIR) BUILD_DIR= \)(MIRBUILD)/host "
-                  "CPPFLAGS='-I. -DMIR_DUAL_MAPPING' "
-                  "$(MIRBUILD)/host/libmir.a $(MIRBUILD)/host/c2m"
-              )
-              updated = content.replace(old, new)
 
-          path.write_text(updated)
-          print("MIR_DUAL_MAPPING enabled.")
+          new = (
+              "$(MAKE) -C $(MIRDIR) BUILD_DIR=$(MIRBUILD)/host "
+              "CPPFLAGS='-I. -DMIR_DUAL_MAPPING' "
+              "$(MIRBUILD)/host/libmir.a $(MIRBUILD)/host/c2m"
+          )
+
+          count = content.count(old)
+
+          if count != 1:
+              raise SystemExit(
+                  f"Expected exactly one host MIR build rule, found {count}"
+              )
+
+          path.write_text(content.replace(old, new, 1))
+          print("MIR_DUAL_MAPPING enabled for host MIR build.")
           PY
 
           make -j"$(nproc)"
@@ -172,8 +184,12 @@ jobs:
             ! -name "*.sh" \
             -exec cp --parents {} artifacts/madc/ \;
 
-          find . -maxdepth 3 -name "*.so*" -exec cp --parents {} artifacts/madc/ \;
-          cp -r obj/mir/* artifacts/mir/ 2>/dev/null || true
+          find . -maxdepth 3 -name "*.so*" \
+            ! -path "./.git/*" \
+            ! -path "./termux-deps/*" \
+            -exec cp --parents {} artifacts/madc/ \;
+
+          cp -r obj/mir/host/* artifacts/mir/ 2>/dev/null || true
 
       - name: Upload Termux ARM64 build artifacts
         uses: actions/upload-artifact@v4
