@@ -35,8 +35,8 @@ jobs:
           export TARGET="aarch64-linux-android24"
           export SYSROOT="$TOOLCHAIN/sysroot"
           export AR="$TOOLCHAIN/bin/llvm-ar"
-          export CC="$TOOLCHAIN/bin/${TARGET}-clang"
-          export CXX="$TOOLCHAIN/bin/${TARGET}-clang++"
+          export CC="\( TOOLCHAIN/bin/ \){TARGET}-clang"
+          export CXX="\( TOOLCHAIN/bin/ \){TARGET}-clang++"
           export RANLIB="$TOOLCHAIN/bin/llvm-ranlib"
           export STRIP="$TOOLCHAIN/bin/llvm-strip"
           export DEPS_PREFIX="$PWD/termux-deps"
@@ -44,7 +44,8 @@ jobs:
 
           # 1. Сборка zstd под aarch64-linux-android24
           cd /tmp/deps-src
-          wget -q https://github.com
+          wget -q -O zstd-1.5.6.tar.gz \
+            https://github.com/facebook/zstd/releases/download/v1.5.6/zstd-1.5.6.tar.gz
           tar -xzf zstd-1.5.6.tar.gz
           cmake -S zstd-1.5.6/build/cmake -B zstd-build \
             -DCMAKE_SYSTEM_NAME=Android \
@@ -59,7 +60,8 @@ jobs:
           cmake --install zstd-build
 
           # 2. Сборка pcre2 под aarch64-linux-android24
-          wget -q https://github.com
+          wget -q -O pcre2-10.44.tar.gz \
+            https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz
           tar -xzf pcre2-10.44.tar.gz
           cd pcre2-10.44
           ./configure \
@@ -80,8 +82,8 @@ jobs:
           export TARGET="aarch64-linux-android24"
           export DEPS_PREFIX="$PWD/termux-deps"
 
-          export CC="$TOOLCHAIN/bin/${TARGET}-clang"
-          export CXX="$TOOLCHAIN/bin/${TARGET}-clang++"
+          export CC="\( TOOLCHAIN/bin/ \){TARGET}-clang"
+          export CXX="\( TOOLCHAIN/bin/ \){TARGET}-clang++"
           export AR="$TOOLCHAIN/bin/llvm-ar"
           export RANLIB="$TOOLCHAIN/bin/llvm-ranlib"
           export STRIP="$TOOLCHAIN/bin/llvm-strip"
@@ -114,11 +116,11 @@ jobs:
           )
           if "MIR_DUAL_MAPPING" not in updated:
               old = (
-                  "$(MAKE) -C $(MIRDIR) BUILD_DIR=$(MIRBUILD)/host "
+                  "$(MAKE) -C \( (MIRDIR) BUILD_DIR= \)(MIRBUILD)/host "
                   "$(MIRBUILD)/host/libmir.a $(MIRBUILD)/host/c2m"
               )
               new = (
-                  "$(MAKE) -C $(MIRDIR) BUILD_DIR=$(MIRBUILD)/host "
+                  "$(MAKE) -C \( (MIRDIR) BUILD_DIR= \)(MIRBUILD)/host "
                   "CPPFLAGS='-I. -DMIR_DUAL_MAPPING' "
                   "$(MIRBUILD)/host/libmir.a $(MIRBUILD)/host/c2m"
               )
