@@ -30,48 +30,77 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export NDK="${{ steps.ndk.outputs.ndk-path }}"
-          export TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
-          export TARGET="aarch64-linux-android24"
-          export SYSROOT="$TOOLCHAIN/sysroot"
-          export AR="$TOOLCHAIN/bin/llvm-ar"
-          export CC="\( TOOLCHAIN/bin/ \){TARGET}-clang"
-          export CXX="\( TOOLCHAIN/bin/ \){TARGET}-clang++"
-          export RANLIB="$TOOLCHAIN/bin/llvm-ranlib"
-          export STRIP="$TOOLCHAIN/bin/llvm-strip"
-          export DEPS_PREFIX="$PWD/termux-deps"
-          mkdir -p "$DEPS_PREFIX" /tmp/deps-src
 
-          # 1. Сборка zstd под aarch64-linux-android24
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          TOOLCHAIN="${NDK}/toolchains/llvm/prebuilt/linux-x86_64"
+          TARGET="aarch64-linux-android24"
+          API=24
+
+          export AR="${TOOLCHAIN}/bin/llvm-ar"
+          export CC="\( {TOOLCHAIN}/bin/ \){TARGET}-clang"
+          export CXX="\( {TOOLCHAIN}/bin/ \){TARGET}-clang++"
+          export RANLIB="${TOOLCHAIN}/bin/llvm-ranlib"
+          export STRIP="${TOOLCHAIN}/bin/llvm-strip"
+          export PATH="\( {TOOLCHAIN}/bin: \){PATH}"
+
+          # Проверка, что компилятор реально существует и работает
+          echo "=== Compiler check ==="
+          which "${CC}"
+          "${CC}" --version
+          echo "CC=${CC}"
+
+          DEPS_PREFIX="${PWD}/termux-deps"
+          mkdir -p "${DEPS_PREFIX}" /tmp/deps-src
           cd /tmp/deps-src
+
+          # ---------- zstd ----------
           wget -q -O zstd-1.5.6.tar.gz \
             https://github.com/facebook/zstd/releases/download/v1.5.6/zstd-1.5.6.tar.gz
           tar -xzf zstd-1.5.6.tar.gz
+
           cmake -S zstd-1.5.6/build/cmake -B zstd-build \
             -DCMAKE_SYSTEM_NAME=Android \
-            -DCMAKE_SYSTEM_VERSION=24 \
+            -DCMAKE_SYSTEM_VERSION=${API} \
             -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
-            -DCMAKE_ANDROID_NDK="$NDK" \
-            -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX" \
+            -DCMAKE_ANDROID_NDK="${NDK}" \
+            -DCMAKE_INSTALL_PREFIX="${DEPS_PREFIX}" \
             -DZSTD_BUILD_PROGRAMS=OFF \
             -DZSTD_BUILD_SHARED=OFF \
-            -DZSTD_BUILD_STATIC=ON
+            -DZSTD_BUILD_STATIC=ON \
+            -DCMAKE_BUILD_TYPE=Release
+
           cmake --build zstd-build -j"$(nproc)"
           cmake --install zstd-build
 
-          # 2. Сборка pcre2 под aarch64-linux-android24
+          # ---------- pcre2 ----------
           wget -q -O pcre2-10.44.tar.gz \
             https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz
           tar -xzf pcre2-10.44.tar.gz
           cd pcre2-10.44
+
+          # Чистый environment для configure
+          export CFLAGS="-O2 -fPIC"
+          export CXXFLAGS="-O2 -fPIC"
+          export LDFLAGS=""
+
           ./configure \
             --host=aarch64-linux-android \
-            --prefix="$DEPS_PREFIX" \
+            --prefix="${DEPS_PREFIX}" \
             --enable-static \
             --disable-shared \
-            --disable-cpp
+            --disable-cpp \
+            CC="${CC}" \
+            CXX="${CXX}" \
+            AR="${AR}" \
+            RANLIB="${RANLIB}" \
+            STRIP="${STRIP}"
+
           make -j"$(nproc)"
           make install
+
+          echo "=== Dependencies installed ==="
+          ls -la "${DEPS_PREFIX}/lib"
+          ls -la "${DEPS_PREFIX}/include"
 
       - name: Configure and build madc for Termux (aarch64)
         shell: bash
