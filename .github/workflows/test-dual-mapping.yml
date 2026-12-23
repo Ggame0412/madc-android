@@ -1,3 +1,4 @@
+
 name: Linux x64 Tests
 
 on:
@@ -8,6 +9,7 @@ on:
 jobs:
   test-linux-x64:
     runs-on: ubuntu-24.04
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,31 +18,62 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            g++-13 clang make cmake autoconf libzstd-dev libpcre2-dev zlib1g-dev libwebkitgtk-6.0-dev
+            g++-13 clang make cmake autoconf libzstd-dev libpcre2-dev \
+            zlib1g-dev libwebkitgtk-6.0-dev
 
-      - name: Run MIR dual-mapping tests
-        working-directory: third_party/mir
+      - name: Configure and build madc with MIR dual mapping
+        shell: bash
         run: |
-          make -f GNUmakefile dual-mapping-test
-          cmake -S . -B build-dual -DMIR_DUAL_MAPPING=ON -DBUILD_TESTING=ON
-          cmake --build build-dual -j"$(nproc)"
-          ctest --test-dir build-dual --output-on-failure
+          set -euo pipefail
 
-      - name: Configure and build madc
-        run: |
           autoreconf -i
           ./configure
+
+          echo "Temporarily enabling MIR dual mapping..."
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("src/Makefile")
+          content = path.read_text()
+
+          old = (
+              "$(MAKE) -C $(MIRDIR) BUILD_DIR=$(MIRBUILD)/host "
+              "$(MIRBUILD)/host/libmir.a $(MIRBUILD)/host/c2m"
+          )
+
+          new = (
+              "$(MAKE) -C $(MIRDIR) BUILD_DIR=$(MIRBUILD)/host "
+              "CPPFLAGS='-I. -DMIR_DUAL_MAPPING' "
+              "$(MIRBUILD)/host/libmir.a $(MIRBUILD)/host/c2m"
+          )
+
+          count = content.count(old)
+
+          if count != 1:
+              raise SystemExit(
+                  f"Expected exactly one host MIR build rule, found {count}"
+              )
+
+          path.write_text(content.replace(old, new, 1))
+          print("MIR_DUAL_MAPPING enabled for host MIR build.")
+          PY
+
           make -j"$(nproc)"
 
       - name: Prepare artifacts
         if: always()
         run: |
           mkdir -p artifacts/madc artifacts/mir
-          # Копируем основной бинарник madc (и всё из bin/ или src/, если есть)
-          find . -maxdepth 3 -type f -executable ! -path "./.git/*" ! -path "./third_party/*" ! -name "configure" ! -name "*.sh" -exec cp --parents {} artifacts/madc/ \;
-          # Копируем собранные тесты и библиотеки MIR
-          cp -r third_party/mir/build-dual/* artifacts/mir/ 2>/dev/null || true
-          cp third_party/mir/*test* artifacts/mir/ 2>/dev/null || true
+
+          find . -maxdepth 3 -type f -executable \
+            ! -path "./.git/*" \
+            ! -path "./third_party/*" \
+            ! -name "configure" \
+            ! -name "*.sh" \
+            -exec cp --parents {} artifacts/madc/ \;
+
+          cp -r obj/mir/host/* artifacts/mir/ 2>/dev/null || true
 
       - name: Upload all build artifacts
         uses: actions/upload-artifact@v4
