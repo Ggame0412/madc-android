@@ -43,11 +43,10 @@ jobs:
           export STRIP="${TOOLCHAIN}/bin/llvm-strip"
           export PATH="\( {TOOLCHAIN}/bin: \){PATH}"
 
-          # Проверка, что компилятор реально существует и работает
           echo "=== Compiler check ==="
-          which "${CC}"
-          "${CC}" --version
-          echo "CC=${CC}"
+          echo "CC = $CC"
+          ls -l "$CC"
+          "$CC" --version
 
           DEPS_PREFIX="${PWD}/termux-deps"
           mkdir -p "${DEPS_PREFIX}" /tmp/deps-src
@@ -78,7 +77,6 @@ jobs:
           tar -xzf pcre2-10.44.tar.gz
           cd pcre2-10.44
 
-          # Чистый environment для configure
           export CFLAGS="-O2 -fPIC"
           export CXXFLAGS="-O2 -fPIC"
           export LDFLAGS=""
